@@ -21,14 +21,15 @@ from nautobot_ssot.integrations.ipfabric import constants, strict_mode
 from nautobot_ssot.integrations.ipfabric.diffsync.adapter_ipfabric import IPFabricDiffSync
 from nautobot_ssot.integrations.ipfabric.diffsync.adapter_nautobot import NautobotDiffSync
 from nautobot_ssot.integrations.ipfabric.sync_scope import (
+    REGISTRY,
     SyncScope,
     disabled_keys,
-    form_fields,
     scope_field_order,
 )
 from nautobot_ssot.integrations.ipfabric.utilities import nbutils
 from nautobot_ssot.integrations.ipfabric.utilities.utils import job_scoped_cache
 from nautobot_ssot.jobs.base import DataMapping, DataSource
+from nautobot_ssot.utils.sync_scope import SyncScopeJobMixin
 
 LAST = "$last"
 PREV = "$prev"
@@ -107,8 +108,10 @@ class OptionalObjectVar(ScriptVariable):
 
 
 # pylint:disable=too-few-public-methods
-class IpFabricDataSource(DataSource):
+class IpFabricDataSource(SyncScopeJobMixin, DataSource):
     """Job syncing data from IP Fabric to Nautobot."""
+
+    sync_scope_registry = REGISTRY
 
     client = None
     snapshot = None
@@ -236,9 +239,6 @@ class IpFabricDataSource(DataSource):
         if hasattr(cls, "snapshot"):
             got_vars["snapshot"] = cls.snapshot
 
-        # Built here rather than declared on the class so that an object type an administrator has
-        # disabled is absent from the form, not merely defaulted off.
-        got_vars.update(form_fields())
         got_vars[strict_mode.FIELD_NAME] = strict_mode.form_field()
 
         return got_vars
@@ -299,7 +299,6 @@ class IpFabricDataSource(DataSource):
             "tenant": kwargs.get("tenant"),
             "namespace": kwargs.get("namespace"),
             "debug": kwargs.get("debug"),
-            "scope": SyncScope.from_job_kwargs(kwargs),
         }
         self.dryrun = kwargs.get("dryrun")
         self.memory_profiling = kwargs.get("memory_profiling")
@@ -339,11 +338,13 @@ class IpFabricDataSource(DataSource):
             )
 
     def log_run_options(self, options: str, scope: SyncScope, strict: strict_mode.StrictObjects):
-        """Log the options the run started with, and what its scope and strictness leave out."""
+        """Log the options the run started with, and what its strictness leaves out.
+
+        The scope itself is logged by `SyncScopeJobMixin` when the run starts.
+        """
         self.logger.info(f"Starting job with the following options: {options}")
-        self.logger.info("Object types in scope: %s", scope.describe())
         self.logger.info("Object types matched rather than created: %s", strict.describe())
-        for explanation in (*scope.explanations(), *strict.explanations(scope)):
+        for explanation in strict.explanations(scope):
             self.logger.warning(explanation)
         self.warn_if_the_synced_tag_was_renamed()
 
@@ -367,7 +368,7 @@ class IpFabricDataSource(DataSource):
         tagged_only = self.kwargs["sync_ipfabric_tagged_only"]
         bulk_write_mode = self.kwargs["bulk_write_mode"]
         strict = self.kwargs["strict"]
-        scope = self.kwargs["scope"]
+        scope = self.sync_scope
         location_filter = self.kwargs["location_filter"]
         debug_mode = self.kwargs["debug"]
         tenant = Tenant.objects.get(pk=self.kwargs["tenant"]) if self.kwargs.get("tenant") else None

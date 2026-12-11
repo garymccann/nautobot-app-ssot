@@ -285,6 +285,6 @@ You can instead pass the scope to the adapters and check it directly with `scope
 !!! warning
     Gate **both** adapters on the same scope. DiffSync skips a top-level model that only one adapter's `top_level` names, but it compares child models, and every model still in both adapters' `top_level`, record by record. If one adapter loads such a model and the other does not, every record of it looks absent from one side, and the sync deletes it from the target, or tries to create it there again.
 
-The Example Data Source job in `nautobot_ssot/jobs/examples.py` uses `models` and `apply_sync_scope()`. Its defaults can be changed with `example_sync_<key>`, for example `example_sync_devices: False`, and its types denied with the `example_disabled_sync_objects` list, both in the `nautobot_ssot` app settings.
+The Example Data Source job in `nautobot_ssot/jobs/examples.py` uses `models` and `apply_sync_scope()`. The IP Fabric job uses `SyncScopeJobMixin` with a `SyncScope` subclass of its own, and checks the scope directly in its adapters. Its defaults can be changed with `example_sync_<key>`, for example `example_sync_devices: False`, and its types denied with the `example_disabled_sync_objects` list, both in the `nautobot_ssot` app settings.
 
 The IP Fabric integration registers its object types this way, in `nautobot_ssot/integrations/ipfabric/sync_scope.py`.

@@ -278,8 +278,6 @@ REGISTRY = generic_sync_scope.SyncScopeRegistry(
 validate_registry = generic_sync_scope.validate_registry
 is_registered = REGISTRY.is_registered
 disabled_keys = REGISTRY.disabled_keys
-selectable_objects = REGISTRY.selectable_objects
-form_fields = REGISTRY.form_fields
 scope_field_order = REGISTRY.field_order
 
 
@@ -333,9 +331,7 @@ __all__ = (
     "SyncableObject",
     "check_attribute_keys",
     "disabled_keys",
-    "form_fields",
     "is_registered",
     "scope_field_order",
-    "selectable_objects",
     "validate_registry",
 )

@@ -17,9 +17,7 @@ from nautobot_ssot.integrations.ipfabric.sync_scope import (
     SyncScope,
     check_attribute_keys,
     disabled_keys,
-    form_fields,
     scope_field_order,
-    selectable_objects,
     validate_registry,
 )
 
@@ -109,7 +107,7 @@ class UnsyncedLocationTestCase(TestCase):
 
     def test_locations_are_selectable(self):
         """Locations must appear on the form, unlike the always on Devices."""
-        self.assertIn("sync_locations", form_fields())
+        self.assertIn("sync_locations", REGISTRY.form_fields())
 
     def test_locations_default_to_on(self):
         """Deselecting Locations has to be a deliberate act, not the shipped behaviour."""
@@ -214,8 +212,8 @@ class AdministrativeDisableTestCase(TestCase):
     def test_disabled_object_types_are_absent_from_the_form(self):
         """A denied object type must not be selectable, rather than merely defaulted off."""
         with patched_config(**{DISABLED_OBJECTS_SETTING: ["vlans"]}):
-            self.assertNotIn("sync_vlans", form_fields())
-            self.assertNotIn("vlans", [syncable.key for syncable in selectable_objects()])
+            self.assertNotIn("sync_vlans", REGISTRY.form_fields())
+            self.assertNotIn("vlans", [syncable.key for syncable in REGISTRY.selectable_objects()])
 
     def test_disabled_object_types_are_dropped_from_a_submitted_scope(self):
         """A selection made through the API cannot get around the deny list."""
@@ -241,7 +239,7 @@ class AdministrativeDisableTestCase(TestCase):
         """A typo in the deny list must not silently deny everything, or nothing recognisable."""
         with patched_config(**{DISABLED_OBJECTS_SETTING: ["widgets"]}):
             self.assertEqual(disabled_keys(), ())
-            self.assertEqual(len(selectable_objects()), len(SYNCABLE_OBJECTS))
+            self.assertEqual(len(REGISTRY.selectable_objects()), len(SYNCABLE_OBJECTS))
 
     def test_field_order_names_every_object_type(self):
         """Ordering must not shift with settings, so it names denied object types as well."""

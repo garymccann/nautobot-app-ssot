@@ -11,7 +11,7 @@ from nautobot.tenancy.models import Tenant
 
 from nautobot_ssot.integrations.ipfabric import jobs, strict_mode, sync_scope
 from nautobot_ssot.integrations.ipfabric.strict_mode import StrictObjects
-from nautobot_ssot.integrations.ipfabric.sync_scope import SYNCABLE_OBJECTS, SyncScope
+from nautobot_ssot.integrations.ipfabric.sync_scope import REGISTRY, SYNCABLE_OBJECTS
 from nautobot_ssot.integrations.ipfabric.utilities import nbutils
 
 CONFIG = settings.PLUGINS_CONFIG.get("nautobot_ssot", {})
@@ -183,9 +183,24 @@ class IPFabricJobFormTestCase(TestCase):
         with mock.patch("nautobot_ssot.jobs.base.DataSource.run"):
             job.run(sync_interfaces=True, sync_cables=True, sync_vlans=False, dryrun=True)
 
-        scope = job.kwargs["scope"]
+        scope = job.sync_scope
         self.assertTrue(scope.cables)
         self.assertFalse(scope.vlans)
+
+    def test_run_logs_the_resolved_scope(self):
+        """The operator needs the log to say what was actually in scope, not what was submitted."""
+        job = jobs.IpFabricDataSource()
+        job.logger = mock.MagicMock()
+
+        with mock.patch("nautobot_ssot.jobs.base.DataSource.run"):
+            job.run(sync_interfaces=False, sync_cables=True, dryrun=True)
+
+        logged = " ".join(str(call) for call in job.logger.info.call_args_list)
+        self.assertIn("cables: False", logged)
+        self.assertTrue(
+            any("requires 'interfaces'" in str(call) for call in job.logger.warning.call_args_list),
+            f"Expected a warning naming the unmet requirement, got: {job.logger.warning.call_args_list}",
+        )
 
     def test_bulk_mode_opts_into_suppressing_templated_components(self):
         """Bulk mode's batched insert creates none, so its per-object retry must not either.
@@ -238,9 +253,10 @@ class IPFabricSyncDataTest(TestCase):
             "tenant": None,
             "namespace": None,
             "debug": False,
-            "scope": SyncScope(scope) if scope is not None else SyncScope.from_job_kwargs({}),
             **overrides,
         }
+        # Built through the registry, as the job's own run builds it.
+        job.sync_scope = REGISTRY.scope(scope) if scope is not None else REGISTRY.scope_from_job_kwargs({})
         return job
 
     def _run(self, job):
@@ -343,19 +359,6 @@ class IPFabricSyncDataTest(TestCase):
 
         self.assertFalse(mock_source.call_args.kwargs["scope"].cables)
         self.assertFalse(mock_dest.call_args.kwargs["scope"].cables)
-
-    def test_sync_data_logs_the_resolved_scope(self):
-        """The operator needs the log to say what was actually in scope, not what was submitted."""
-        job = self._job(scope=("cables",))
-
-        self._run(job)
-
-        logged = " ".join(str(call) for call in job.logger.info.call_args_list)
-        self.assertIn("cables: False", logged)
-        self.assertTrue(
-            any("requires 'interfaces'" in str(call) for call in job.logger.warning.call_args_list),
-            f"Expected a warning naming the unmet requirement, got: {job.logger.warning.call_args_list}",
-        )
 
     def test_sync_data_errors_without_a_client(self):
         """No client means the job reports and returns rather than proceeding."""

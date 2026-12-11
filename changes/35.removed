@@ -1,0 +1,1 @@
+Removed `form_fields()` and `selectable_objects()` from `nautobot_ssot.integrations.ipfabric.sync_scope`; use `REGISTRY.form_fields()` and `REGISTRY.selectable_objects()` instead.

@@ -1,1 +1,3 @@
 Changed the IP Fabric job form to also leave off an object type that requires one an administrator has disabled, such as Sync Interface VLANs when VLANs are disabled.
+Changed the IP Fabric job to log the object types in scope at the start of the run, before the run options.
+Changed the IP Fabric job to log the object types an administrator has made unavailable.
