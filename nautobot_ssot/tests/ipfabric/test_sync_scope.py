@@ -9,11 +9,13 @@ from nautobot_ssot.integrations.ipfabric import sync_scope
 from nautobot_ssot.integrations.ipfabric.diffsync.diffsync_models import Location
 from nautobot_ssot.integrations.ipfabric.sync_scope import (
     DISABLED_OBJECTS_SETTING,
+    REGISTRY,
     SYNCABLE_OBJECTS,
     UNSYNCED_LOCATION_ATTRS,
     UNSYNCED_LOCATION_FLAGS,
     SyncableObject,
     SyncScope,
+    check_attribute_keys,
     disabled_keys,
     form_fields,
     scope_field_order,
@@ -78,6 +80,21 @@ class SyncableObjectTestCase(TestCase):
                 [SyncableObject(key="widgets", label="W", description="W.", default=True, requires=("gadgets",))]
             )
         self.assertIn("requires unknown object type 'gadgets'", str(caught.exception))
+
+    def test_a_key_shadowed_by_a_scope_attribute_is_rejected(self):
+        """`scope.<key>` must read the toggle, not a method or nothing at all."""
+        for key in ("describe", "from_job_kwargs", "_private"):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError) as caught:
+                    check_attribute_keys([SyncableObject(key=key, label="K", description="K.", default=True)])
+                self.assertIn("cannot be read as `SyncScope` attributes", str(caught.exception))
+
+    def test_the_shipped_keys_are_readable_as_attributes(self):
+        check_attribute_keys(SYNCABLE_OBJECTS)
+
+    def test_the_registry_builds_the_ip_fabric_scope(self):
+        """The adapters read toggles as attributes, so every scope a run gets must support that."""
+        self.assertIsInstance(REGISTRY.scope_from_job_kwargs({}), SyncScope)
 
     def test_validate_registry_rejects_a_duplicate_key(self):
         """Two registrations sharing a key would collapse into one form field."""

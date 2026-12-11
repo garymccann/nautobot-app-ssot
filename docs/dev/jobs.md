@@ -212,3 +212,43 @@ class TagDict(TypedDict):
 ```
 
 The SSoT process will look through the `TypedDict`, find the metadata containing the `SortKey` class, and then sort by that key on both the source and target adapters. It currently only supports 
+
+### Extra Step 3: Letting Users Choose What to Sync
+
+A job that syncs many object types can let its users turn each one on and off, with a checkbox per type on the job form. `nautobot_ssot.utils.sync_scope` provides the pieces: you register each object type once, and the form fields, the settings that change their defaults, an administrator's deny list and the resolved scope of a run are all derived from that registration.
+
+```python
+from django.conf import settings
+
+from nautobot_ssot.utils.sync_scope import SyncableObject, SyncScopeRegistry
+
+SYNC_SCOPE = SyncScopeRegistry(
+    (
+        SyncableObject(key="vlans", label="Sync VLANs", description="Sync VLANs.", default=True),
+        SyncableObject(
+            key="vlan_groups",
+            label="Sync VLAN Groups",
+            description="Sync the VLAN Group of each VLAN.",
+            default=False,
+            requires=("vlans",),
+        ),
+    ),
+    settings=lambda: settings.PLUGINS_CONFIG.get("example_ssot_app", {}),
+    setting_prefix="example_sync_",
+    disabled_setting="example_disabled_sync_objects",
+)
+```
+
+- Each object type gets a `BooleanVar` named `sync_<key>`, which `SYNC_SCOPE.form_fields()` returns. Add them to the job's variables in `_get_vars()`, so that a type an administrator has denied is left off the form.
+- `SYNC_SCOPE.scope_from_job_kwargs(kwargs)` resolves a run's selection into a `SyncScope`. A field missing from `kwargs`, as in a schedule created before the field existed, falls back to its default. An API call that omits a toggle gets its default on Nautobot 3.3 and later, and `False` on Nautobot 3.1 and 3.2.
+- A type whose `requires` are not all in scope is dropped, together with anything that requires it in turn. `scope.explanations()` returns a message for each type dropped that way or by the deny list, for the job log.
+- The app settings can change a type's default with `<setting_prefix><key>`, for example `example_sync_vlan_groups: True`, and deny types for the whole Nautobot instance with the list in `disabled_setting`.
+- `SYNC_SCOPE.field_order()` returns the field names of every registered type, denied ones included, for the job's `Meta.field_order`.
+- A key must be a Python identifier that is not a keyword, since it names the `sync_<key>` form field and job keyword argument. The registry rejects any other key.
+
+Pass the scope to both adapters, and have each of them check it with `scope.is_enabled("vlans")` before it loads a type. To read toggles as attributes instead, such as `scope.vlans`, subclass `SyncScope`, give the subclass a `__getattr__` that answers for registered keys, and pass it to the registry as `scope_factory`, as the IP Fabric integration does. `__getattr__` is only reached for a name that is not already an attribute, so a key such as `describe` would read the method rather than the toggle. Check at import that no key names an attribute of the subclass, as IP Fabric's `check_attribute_keys()` does.
+
+!!! warning
+    Gate **both** adapters on the same scope. If one adapter loads a type and the other does not, every record of that type looks absent from one side, and the sync deletes it.
+
+The IP Fabric integration registers its object types this way, in `nautobot_ssot/integrations/ipfabric/sync_scope.py`.
