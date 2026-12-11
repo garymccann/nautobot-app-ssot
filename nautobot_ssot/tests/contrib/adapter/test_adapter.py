@@ -41,6 +41,7 @@ from nautobot_ssot.tests.contrib.base import (
     TestAdapter,
     TestCaseWithDeviceData,
 )
+from nautobot_ssot.utils.sync_scope import SyncableObject, SyncScopeRegistry, apply_sync_scope
 
 
 class NautobotAdapterOneToOneRelationTests(TestCaseWithDeviceData):
@@ -691,3 +692,66 @@ class NautobotAdapterMetadataTypeChildrenTest(TestCase):
         # The top-level model and its child model both get scope fields recorded.
         self.assertIn(NautobotTenantGroup, adapter.metadata_scope_fields)
         self.assertIn(NautobotTenant, adapter.metadata_scope_fields)
+
+
+class NautobotAdapterExcludedModelsTests(TestCase):
+    """Test narrowing what a `NautobotAdapter` loads with `excluded_models`."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.tenant_group = tenancy_models.TenantGroup.objects.create(name="Scoped Group")
+        tenancy_models.Tenant.objects.create(name="Scoped Tenant", tenant_group=cls.tenant_group)
+
+    def test_an_excluded_child_model_is_not_loaded(self):
+        adapter = TestAdapter(job=MagicMock())
+        adapter.excluded_models = frozenset({"tenant"})
+        adapter.load()
+        self.assertEqual(len(adapter.get_all("tenant_group")), 1)
+        self.assertEqual(adapter.get_all("tenant"), [])
+        self.assertEqual(adapter.get("tenant_group", "Scoped Group").tenants, [])
+
+    def test_an_excluded_top_level_model_is_not_loaded(self):
+        adapter = TestAdapter(job=MagicMock())
+        adapter.excluded_models = frozenset({"tenant_group"})
+        adapter.load()
+        self.assertEqual(adapter.get_all("tenant_group"), [])
+        self.assertEqual(adapter.get_all("tenant"), [])
+
+    def test_applying_a_scope_to_one_instance_leaves_the_next_run_alone(self):
+        """The class is shared by every run in the worker, so a run's scope must not stick to it."""
+        registry = SyncScopeRegistry(
+            (
+                SyncableObject(
+                    key="tenant_groups", label="Groups", description="Groups.", default=True, models=("tenant_group",)
+                ),
+                SyncableObject(
+                    key="tenants", label="Tenants", description="Tenants.", default=True, models=("tenant",)
+                ),
+            ),
+            settings=dict,
+            setting_prefix="test_sync_",
+            disabled_setting="test_disabled",
+        )
+        apply_sync_scope(TestAdapter(job=MagicMock()), registry.scope(()))
+        next_run = TestAdapter(job=MagicMock())
+        next_run.load()
+        self.assertEqual(len(next_run.get_all("tenant_group")), 1)
+        self.assertEqual(len(next_run.get_all("tenant")), 1)
+
+    def test_a_child_model_excluded_on_both_sides_is_not_diffed(self):
+        source = TestAdapter(job=MagicMock())
+        target = TestAdapter(job=MagicMock())
+        for adapter in (source, target):
+            adapter.excluded_models = frozenset({"tenant"})
+            adapter.load()
+        self.assertFalse(source.diff_to(target).has_diffs())
+
+    def test_a_child_model_excluded_on_one_side_reads_as_deleted(self):
+        """Why the scope has to be applied to both adapters: the other side's children look absent."""
+        source = TestAdapter(job=MagicMock())
+        source.excluded_models = frozenset({"tenant"})
+        source.load()
+        target = TestAdapter(job=MagicMock())
+        target.load()
+        summary = source.diff_to(target).summary()
+        self.assertEqual(summary["delete"], 1)

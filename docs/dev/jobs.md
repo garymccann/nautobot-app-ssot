@@ -224,13 +224,14 @@ from nautobot_ssot.utils.sync_scope import SyncableObject, SyncScopeRegistry
 
 SYNC_SCOPE = SyncScopeRegistry(
     (
-        SyncableObject(key="vlans", label="Sync VLANs", description="Sync VLANs.", default=True),
+        SyncableObject(key="vlans", label="Sync VLANs", description="Sync VLANs.", default=True, models=("vlan",)),
         SyncableObject(
             key="vlan_groups",
             label="Sync VLAN Groups",
             description="Sync the VLAN Group of each VLAN.",
             default=False,
             requires=("vlans",),
+            models=("vlan_group",),
         ),
     ),
     settings=lambda: settings.PLUGINS_CONFIG.get("example_ssot_app", {}),
@@ -239,16 +240,51 @@ SYNC_SCOPE = SyncScopeRegistry(
 )
 ```
 
-- Each object type gets a `BooleanVar` named `sync_<key>`, which `SYNC_SCOPE.form_fields()` returns. Add them to the job's variables in `_get_vars()`, so that a type an administrator has denied is left off the form.
+- Each object type gets a `BooleanVar` named `sync_<key>`, which `SYNC_SCOPE.form_fields()` returns. `SyncScopeJobMixin`, below, adds them to the job's variables in `_get_vars()`, so that a type an administrator has denied is left off the form.
 - `SYNC_SCOPE.scope_from_job_kwargs(kwargs)` resolves a run's selection into a `SyncScope`. A field missing from `kwargs`, as in a schedule created before the field existed, falls back to its default. An API call that omits a toggle gets its default on Nautobot 3.3 and later, and `False` on Nautobot 3.1 and 3.2.
-- A type whose `requires` are not all in scope is dropped, together with anything that requires it in turn. `scope.explanations()` returns a message for each type dropped that way or by the deny list, for the job log.
+- A type whose `requires` are not all in scope is dropped, together with anything that requires it in turn. `scope.explanations()` returns a message for each type dropped that way, for the job log.
+- A type denied by `disabled_setting`, and any type that requires it, is left off the form and never selected. `SyncScopeJobMixin` logs these types once per run.
 - The app settings can change a type's default with `<setting_prefix><key>`, for example `example_sync_vlan_groups: True`, and deny types for the whole Nautobot instance with the list in `disabled_setting`.
 - `SYNC_SCOPE.field_order()` returns the field names of every registered type, denied ones included, for the job's `Meta.field_order`.
 - A key must be a Python identifier that is not a keyword, since it names the `sync_<key>` form field and job keyword argument. The registry rejects any other key.
 
-Pass the scope to both adapters, and have each of them check it with `scope.is_enabled("vlans")` before it loads a type. To read toggles as attributes instead, such as `scope.vlans`, subclass `SyncScope`, give the subclass a `__getattr__` that answers for registered keys, and pass it to the registry as `scope_factory`, as the IP Fabric integration does. `__getattr__` is only reached for a name that is not already an attribute, so a key such as `describe` would read the method rather than the toggle. Check at import that no key names an attribute of the subclass, as IP Fabric's `check_attribute_keys()` does.
+#### Adding the Toggles to a Job
+
+`SyncScopeJobMixin` adds the form fields to a job and resolves the scope of each run into `self.sync_scope`, logging what is in scope and why any selected type is not. Put it before `DataSource` or `DataTarget` in the bases:
+
+```python
+from nautobot_ssot.jobs.base import DataSource
+from nautobot_ssot.utils.sync_scope import SyncScopeJobMixin, apply_sync_scope
+
+
+class ExampleDataSource(SyncScopeJobMixin, DataSource):
+    sync_scope_registry = SYNC_SCOPE
+
+    def load_source_adapter(self):
+        self.source_adapter = RemoteAdapter(job=self)
+        apply_sync_scope(self.source_adapter, self.sync_scope)
+        self.source_adapter.load()
+
+    def load_target_adapter(self):
+        self.target_adapter = MySSoTNautobotAdapter(job=self, sync=self.sync)
+        apply_sync_scope(self.target_adapter, self.sync_scope)
+        self.target_adapter.load()
+```
+
+#### Narrowing the Adapters
+
+Give each `SyncableObject` the DiffSync model names (`_modelname`) it covers in `models`, for example `models=("vlan",)`. `apply_sync_scope(adapter, scope)` then narrows the adapter instance to the models in scope, before it loads:
+
+- It removes the models out of scope from the adapter's `top_level`.
+- It sets the adapter's `excluded_models` to the models out of scope, including child models that `top_level` does not name.
+
+`apply_sync_scope()` sets both on the adapter instance and leaves the class attributes, which every run in the worker shares, unchanged. A [`NautobotAdapter`](../user/contrib/adapters.md) honours both when it loads, including for child models in `_children`. Any other adapter has to check them in its own `load()`, for example `if "vlan" in self.top_level:` and `if "interface" not in self.excluded_models:`.
+
+You can instead pass the scope to the adapters and check it directly with `scope.is_enabled("vlans")`. That suits an object type that covers attributes rather than whole models. To read toggles as attributes instead, such as `scope.vlans`, subclass `SyncScope`, give the subclass a `__getattr__` that answers for registered keys, and pass it to the registry as `scope_factory`, as the IP Fabric integration does. `__getattr__` is only reached for a name that is not already an attribute, so a key such as `describe` would read the method rather than the toggle. Check at import that no key names an attribute of the subclass, as IP Fabric's `check_attribute_keys()` does.
 
 !!! warning
-    Gate **both** adapters on the same scope. If one adapter loads a type and the other does not, every record of that type looks absent from one side, and the sync deletes it.
+    Gate **both** adapters on the same scope. DiffSync skips a top-level model that only one adapter's `top_level` names, but it compares child models, and every model still in both adapters' `top_level`, record by record. If one adapter loads such a model and the other does not, every record of it looks absent from one side, and the sync deletes it from the target, or tries to create it there again.
+
+The Example Data Source job in `nautobot_ssot/jobs/examples.py` uses `models` and `apply_sync_scope()`. Its defaults can be changed with `example_sync_<key>`, for example `example_sync_devices: False`, and its types denied with the `example_disabled_sync_objects` list, both in the `nautobot_ssot` app settings.
 
 The IP Fabric integration registers its object types this way, in `nautobot_ssot/integrations/ipfabric/sync_scope.py`.

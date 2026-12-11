@@ -4,7 +4,7 @@
 # Diffsync relies on underscore-prefixed attributes quite heavily, which is why we disable this here.
 
 import re
-from typing import Dict, List, Type
+from typing import Dict, FrozenSet, List, Type
 
 import pydantic
 from diffsync import Adapter, DiffSyncModel
@@ -40,6 +40,10 @@ class NautobotAdapter(Adapter, BaseNautobotAdapter):  # pylint: disable=too-many
 
     This adapter is able to infer how to load data from Nautobot based on how the models attached to it are defined.
     """
+
+    # DiffSync model names not to load, as top-level or child models. Set on the instance by
+    # `nautobot_ssot.utils.sync_scope.apply_sync_scope()`, never on the class, which every run shares.
+    excluded_models: FrozenSet[str] = frozenset()
 
     def __init__(self, *args, job, sync=None, cache: ORMCache = None, **kwargs):
         """Instantiate this class, but do not load data immediately from the local system.
@@ -182,6 +186,8 @@ class NautobotAdapter(Adapter, BaseNautobotAdapter):  # pylint: disable=too-many
         """Recurse through all the children for this model."""
         available_fields = {field.name for field in diffsync_model._model._meta.get_fields()}
         for children_parameter, children_field in diffsync_model._children.items():
+            if children_parameter in self.excluded_models:
+                continue
             # `children_field` may be a concrete field/relation (present in `_meta.get_fields()`) or a
             # class-level attribute such as a `@property` that returns a queryset/manager or a related
             # object. Only raise when it is neither.
@@ -203,6 +209,8 @@ class NautobotAdapter(Adapter, BaseNautobotAdapter):  # pylint: disable=too-many
     def load(self):
         """Generic implementation of the load function."""
         for model_name in self.top_level:
+            if model_name in self.excluded_models:
+                continue
             # This function directly mutates the diffsync store, i.e. it will create and load the objects
             # for this specific model class as well as its children without returning anything.
             self._load_objects(self._get_diffsync_class(model_name))

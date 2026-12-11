@@ -1,1 +1,4 @@
 Added `nautobot_ssot.utils.sync_scope`, which lets a sync job offer a toggle per object type on its form, with dependencies between types, settings for their defaults and an administrator deny list.
+Added `SyncScopeJobMixin` and `apply_sync_scope()`, which add per object type toggles to a sync job's form and narrow both adapters to the DiffSync models in scope.
+Added `excluded_models` to the contrib `NautobotAdapter`, so that a run can leave out top-level and child models without changing the adapter class.
+Added Sync Prefixes, Sync IP Addresses and Sync Devices toggles to the Example Data Source job.

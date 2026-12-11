@@ -1,8 +1,17 @@
 """Unit tests for the framework's per object type sync controls."""
 
+from unittest import mock
+
 from nautobot.apps.testing import TestCase
 
-from nautobot_ssot.utils.sync_scope import SyncableObject, SyncScope, SyncScopeRegistry, validate_registry
+from nautobot_ssot.utils.sync_scope import (
+    SyncableObject,
+    SyncScope,
+    SyncScopeJobMixin,
+    SyncScopeRegistry,
+    apply_sync_scope,
+    validate_registry,
+)
 
 SITES = SyncableObject(key="sites", label="Sync Sites", description="Sites.", default=True)
 RACKS = SyncableObject(key="racks", label="Sync Racks", description="Racks.", default=True, requires=("sites",))
@@ -220,6 +229,171 @@ class SyncScopeTestCase(ToyRegistryMixin, TestCase):
         """A run created before an object type existed must behave as the form would now."""
         self.assertEqual(list(self.registry.scope_from_job_kwargs({})), ["sites", "racks"])
 
+    def test_a_type_requiring_a_denied_type_is_left_off_the_form(self):
+        """It could never be in scope, so offering it would only produce a warning on every run."""
+        self.app_settings["toy_disabled_sync_objects"] = ["sites"]
+        self.assertEqual(self.registry.unavailable_keys(), ("sites", "racks", "devices", "cables"))
+        self.assertEqual(self.registry.form_fields(), {})
+        scope = self.registry.scope_from_job_kwargs({})
+        self.assertEqual(list(scope), [])
+        self.assertEqual(scope.explanations(), [])
+
+    def test_a_denied_type_left_off_the_form_is_not_explained_on_every_run(self):
+        """Nobody could select a denied type from the form, so its absence needs no warning."""
+        self.app_settings["toy_disabled_sync_objects"] = ["racks"]
+        scope = self.registry.scope_from_job_kwargs({})
+        self.assertEqual(list(scope), ["sites"])
+        self.assertEqual(scope.explanations(), [])
+
+    def test_a_denied_type_named_in_kwargs_is_still_refused(self):
+        """Nautobot drops such a keyword argument, but the scope does not rely on that."""
+        self.app_settings["toy_disabled_sync_objects"] = ["racks"]
+        scope = self.registry.scope_from_job_kwargs({"sync_racks": True})
+        self.assertFalse(scope.is_enabled("racks"))
+        self.assertIn("'toy_disabled_sync_objects' setting", scope.explanations()[0])
+
     def test_from_job_kwargs_respects_configured_defaults(self):
         self.app_settings["toy_sync_devices"] = True
         self.assertTrue(self.registry.scope_from_job_kwargs({}).is_enabled("devices"))
+
+
+MODEL_OBJECTS = (
+    SyncableObject(key="sites", label="Sync Sites", description="Sites.", default=True, models=("site",)),
+    SyncableObject(
+        key="devices",
+        label="Sync Devices",
+        description="Devices.",
+        default=True,
+        requires=("sites",),
+        models=("device", "platform"),
+    ),
+    SyncableObject(
+        key="interfaces",
+        label="Sync Interfaces",
+        description="Interfaces.",
+        default=False,
+        requires=("devices",),
+        models=("interface",),
+    ),
+)
+MODEL_SETTINGS = {}
+MODEL_REGISTRY = SyncScopeRegistry(
+    MODEL_OBJECTS, settings=lambda: MODEL_SETTINGS, setting_prefix="model_sync_", disabled_setting="model_disabled"
+)
+
+
+class ScopeModelsTestCase(TestCase):
+    """Test turning a scope into the DiffSync models an adapter loads."""
+
+    def test_excluded_models_names_the_models_of_every_type_out_of_scope(self):
+        scope = MODEL_REGISTRY.scope(("sites",))
+        self.assertEqual(scope.excluded_models(), frozenset({"device", "platform", "interface"}))
+
+    def test_a_type_dropped_for_its_requirements_excludes_its_models(self):
+        scope = MODEL_REGISTRY.scope(("devices", "interfaces"))
+        self.assertEqual(scope.excluded_models(), frozenset({"site", "device", "platform", "interface"}))
+
+    def test_filter_top_level_keeps_order_and_unregistered_models(self):
+        scope = MODEL_REGISTRY.scope(("sites",))
+        self.assertEqual(scope.filter_top_level(("status", "device", "site", "platform")), ["status", "site"])
+
+    def test_apply_sync_scope_without_a_scope_says_how_to_fix_it(self):
+        """A job that forgot the mixin, or put it after `DataSource`, has no scope to apply."""
+
+        class Adapter:  # pylint: disable=too-few-public-methods
+            """An adapter class with the attributes the function narrows."""
+
+            top_level = ["site"]
+
+        with self.assertRaises(ValueError) as caught:
+            apply_sync_scope(Adapter(), None)
+        self.assertIn("SyncScopeJobMixin before DataSource", str(caught.exception))
+
+    def test_apply_sync_scope_narrows_the_instance_only(self):
+        class Adapter:  # pylint: disable=too-few-public-methods
+            """An adapter class with the two attributes the function narrows."""
+
+            top_level = ["status", "site", "device"]
+            excluded_models = frozenset()
+
+        adapter = Adapter()
+        apply_sync_scope(adapter, MODEL_REGISTRY.scope(("sites",)))
+        self.assertEqual(adapter.top_level, ["status", "site"])
+        self.assertEqual(adapter.excluded_models, frozenset({"device", "platform", "interface"}))
+        self.assertEqual(Adapter.top_level, ["status", "site", "device"])
+        self.assertEqual(Adapter.excluded_models, frozenset())
+
+
+class _StubJob:
+    """Stand in for the parts of `DataSyncBaseJob` the mixin builds on."""
+
+    def __init__(self):
+        self.logger = mock.Mock()
+        self.ran_with = None
+
+    @classmethod
+    def _get_vars(cls):
+        """Return the variables a base job would."""
+        return {"dryrun": "dryrun field"}
+
+    def run(self, *args, **kwargs):  # pylint: disable=unused-argument
+        """Record the arguments the run was given."""
+        self.ran_with = kwargs
+        return "ran"
+
+
+class _ScopedJob(SyncScopeJobMixin, _StubJob):
+    sync_scope_registry = MODEL_REGISTRY
+
+
+class _UnscopedJob(SyncScopeJobMixin, _StubJob):
+    pass
+
+
+class SyncScopeJobMixinTestCase(TestCase):
+    """Test adding the toggles to a job and resolving the scope of its run."""
+
+    def test_form_fields_are_added_to_the_job_variables(self):
+        self.assertEqual(list(_ScopedJob._get_vars()), ["dryrun", "sync_sites", "sync_devices", "sync_interfaces"])  # pylint: disable=protected-access
+
+    def test_a_job_without_a_registry_gets_no_fields(self):
+        self.assertEqual(list(_UnscopedJob._get_vars()), ["dryrun"])  # pylint: disable=protected-access
+
+    def test_the_scope_is_resolved_before_the_sync_runs(self):
+        job = _ScopedJob()
+        self.assertIsNone(job.sync_scope)
+        job.run(sync_sites=True, sync_devices=False)
+        self.assertEqual(list(job.sync_scope), ["sites"])
+        self.assertEqual(job.ran_with, {"sync_sites": True, "sync_devices": False})
+
+    def test_denied_types_are_logged_once_per_run(self):
+        """A denied type is not on the form, so the log is where an operator learns of it."""
+        job = _ScopedJob()
+        with mock.patch.dict(MODEL_SETTINGS, {"model_disabled": ["interfaces"]}):
+            job.run()
+        job.logger.info.assert_any_call(
+            "Object types unavailable on this Nautobot instance, disabled by the '%s' setting or requiring one "
+            "that is: %s",
+            "model_disabled",
+            "interfaces",
+        )
+        job.logger.warning.assert_not_called()
+
+    def test_the_run_result_is_returned(self):
+        self.assertEqual(_ScopedJob().run(), "ran")
+
+    def test_the_scope_is_logged_with_its_explanations(self):
+        job = _ScopedJob()
+        job.run(sync_sites=False, sync_devices=True)
+        job.logger.info.assert_called_once_with(
+            "Object types in scope: %s", "sites: False, devices: False, interfaces: False"
+        )
+        job.logger.warning.assert_called_once_with(
+            "Not syncing 'devices' as it requires 'sites', which is not in scope."
+        )
+
+    def test_a_job_without_a_registry_runs_with_no_scope(self):
+        job = _UnscopedJob()
+        job.run(dryrun=True)
+        self.assertIsNone(job.sync_scope)
+        self.assertEqual(job.ran_with, {"dryrun": True})

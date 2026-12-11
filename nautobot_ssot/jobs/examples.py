@@ -14,6 +14,7 @@ import requests
 from diffsync import Adapter
 from diffsync.enum import DiffSyncFlags
 from diffsync.exceptions import ObjectNotFound
+from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.templatetags.static import static
 from django.urls import reverse
@@ -29,6 +30,7 @@ from nautobot_ssot.contrib import NautobotAdapter, NautobotModel
 from nautobot_ssot.contrib.typeddicts import ContentTypeDict, TagDict
 from nautobot_ssot.exceptions import MissingSecretsGroupException
 from nautobot_ssot.jobs.base import DataMapping, DataSource, DataTarget
+from nautobot_ssot.utils.sync_scope import SyncableObject, SyncScopeJobMixin, SyncScopeRegistry, apply_sync_scope
 
 # In a more complex Job, you would probably want to move the DiffSyncModel subclasses into a separate Python module(s).
 
@@ -522,13 +524,18 @@ class NautobotRemote(Adapter):
         self.load_locations()
         self.load_roles()
         self.load_tenants()
-        self.load_namespaces()
-        self.load_prefixes()
-        self.load_ipaddresses()
+        # `top_level` is narrowed by `apply_sync_scope()` to what the run covers.
+        if "namespace" in self.top_level:
+            self.load_namespaces()
+        if "prefix" in self.top_level:
+            self.load_prefixes()
+        if "ipaddress" in self.top_level:
+            self.load_ipaddresses()
         self.load_manufacturers()
         self.load_device_types()
         self.load_platforms()
-        self.load_devices()
+        if "device" in self.top_level:
+            self.load_devices()
         # self.load_interfaces()
 
     def load_location_types(self):
@@ -942,12 +949,47 @@ class NautobotLocal(NautobotAdapter):
     ]
 
 
+# The object types an operator can turn on and off on the Example Data Source form. Each names the
+# DiffSync models it covers, so that `apply_sync_scope()` can narrow both adapters to the same models.
+EXAMPLE_SYNC_SCOPE = SyncScopeRegistry(
+    (
+        SyncableObject(
+            key="prefixes",
+            label="Sync Prefixes",
+            description="Sync Namespaces and Prefixes.",
+            default=True,
+            models=("namespace", "prefix"),
+        ),
+        SyncableObject(
+            key="ip_addresses",
+            label="Sync IP Addresses",
+            description="Sync IP Addresses.",
+            default=True,
+            requires=("prefixes",),
+            models=("ipaddress",),
+        ),
+        SyncableObject(
+            key="devices",
+            label="Sync Devices",
+            description="Sync Devices.",
+            default=True,
+            models=("device",),
+        ),
+    ),
+    settings=lambda: settings.PLUGINS_CONFIG.get("nautobot_ssot", {}),
+    setting_prefix="example_sync_",
+    disabled_setting="example_disabled_sync_objects",
+)
+
+
 # The actual Data Source and Data Target Jobs are relatively simple to implement
 # once you have the above DiffSync scaffolding in place.
 
 
-class ExampleDataSource(DataSource):  # pylint: disable=too-many-instance-attributes
+class ExampleDataSource(SyncScopeJobMixin, DataSource):  # pylint: disable=too-many-instance-attributes
     """Sync Region and Site data from a remote Nautobot instance into the local Nautobot instance."""
+
+    sync_scope_registry = EXAMPLE_SYNC_SCOPE
 
     source = ObjectVar(
         model=ExternalIntegration,
@@ -1033,12 +1075,14 @@ class ExampleDataSource(DataSource):  # pylint: disable=too-many-instance-attrib
         """Method to instantiate and load the SOURCE adapter into `self.source_adapter`."""
         self.logger.info("Loading source adapter: NautobotRemote")
         self.source_adapter = NautobotRemote(url=self.source_url, token=self.source_token, job=self)
+        apply_sync_scope(self.source_adapter, self.sync_scope)
         self.source_adapter.load()
 
     def load_target_adapter(self):
         """Method to instantiate and load the TARGET adapter into `self.target_adapter`."""
         self.logger.info("Loading target adapter: NautobotLocal")
         self.target_adapter = NautobotLocal(job=self, sync=self.sync)
+        apply_sync_scope(self.target_adapter, self.sync_scope)
         self.target_adapter.load()
 
     def lookup_object(self, model_name, unique_id):  # pylint: disable=too-many-return-statements, too-many-branches, too-many-locals

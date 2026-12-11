@@ -1,0 +1,1 @@
+Changed the IP Fabric job form to also leave off an object type that requires one an administrator has disabled, such as Sync Interface VLANs when VLANs are disabled.

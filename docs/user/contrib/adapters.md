@@ -56,6 +56,10 @@ After loading an object, the adapter recurses into its children, so a single `lo
     The adapter uses an internal `ORMCache` to avoid repeatedly querying the database for the same related objects during a sync. You generally do not need to interact with it directly.
     To share one cache between adapters, pass it in with `cache=`, for example `MyAdapter(job=self, sync=self.sync, cache=ORMCache())`.
 
+## Loading only some of the models
+
+An adapter instance loads every model in `top_level`, and each model's children in `_children`, except those named in its `excluded_models`. A run's scope belongs on the instance: the class attributes are shared by every run in the worker, so leave them at their defaults. `nautobot_ssot.utils.sync_scope.apply_sync_scope()` sets them from the object types an operator selected on the job form; see [Letting Users Choose What to Sync](../../dev/jobs.md#extra-step-3-letting-users-choose-what-to-sync).
+
 ## Overriding how a parameter is loaded
 
 For most fields the default behavior is correct, but occasionally you need to control how a single basic parameter is read from Nautobot — for example, coercing a value to a string. Define a method named `load_param_<parameter_name>` on your adapter:

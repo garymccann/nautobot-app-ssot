@@ -84,6 +84,8 @@ The app behavior can be controlled with the following list of settings:
 | `hide_example_jobs`  | `True`         | `False`   | A boolean to represent whether or not to display the example job.           |
 | `enable_metadata_for`| `DataSourceJob`| *(empty)* | List of job class names for which object metadata support should be enabled.      |
 | `enable_global_search`| `False`        | `True`    | A boolean to represent whether or not to allow Nautobot global search to include SSoT Sync and Sync Log Entry records. When `False`, no SSoT models are searchable. |
+| `example_sync_<key>` | `False`        | `True`    | Default selection of an object type on the Example Data Source job form, where `<key>` is `prefixes`, `ip_addresses` or `devices`. |
+| `example_disabled_sync_objects` | `["devices"]` | *(empty)* | Object types left off the Example Data Source job form and never synced. |
 
 ## Integrations Configuration
 
